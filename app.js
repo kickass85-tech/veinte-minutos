@@ -202,28 +202,60 @@ const barre = () => `<div class="bar"><div><button data-a="quitter">Pause</butto
 const horloge = () => { if (!run || !$('#clock')) return; $('#clock').textContent = mmss(Math.max(0, 1200 - total())); document.querySelectorAll('[data-seg]').forEach(e => { const i = +e.dataset.seg; e.style.width = (i < run.st ? 100 : Math.min(100, run.sec[i] / LIMITE[i] * 100)) + '%'; }); };
 setInterval(() => { if (vue !== 'seance' || !run || document.hidden || Date.now() - acte > 180000) return; run.sec[run.st]++; horloge(); if (total() % 5 === 0) sauve(); if (total() === 1200) { toast('Vingt minutes ! Vous pouvez terminer la séance ici, elle comptera.'); dessine(); } }, 1000);
 const pied = (txt, arr = true) => `<div class="end"><div>${arr && run.st ? '<button data-a="retour">Retour</button>' : '<span></span>'}<div class="row" style="justify-content:flex-end;margin:0">${total() >= 1200 && run.st < 3 ? '<button data-a="fin">Terminer ici</button>' : ''}${txt ? `<button class="go" data-a="${run.st === 3 ? 'fin' : 'suite'}">${txt}</button>` : ''}</div></div></div>`;
-const compris = (d, cible) => { const m = cible.split(' '); return { m, ok: commun(nu(d).split(' '), m.map(nu)) }; };
-const reussi = (d, cible) => { const { m, ok } = compris(d, cible); return m.length > 5 ? ok.size >= m.length * .8 : ok.size === m.length; };
-const verdict = id => { const d = run.dit[id], cible = cibleDe(id), ici = ecoute?.id === 'mots' && ecoute.cible === id; if (!d) return ici ? '<p class="heard"><b>À vous.</b></p>' : ''; const { m, ok } = compris(d, cible);
-  return `<p class="heard">${reussi(d, cible) ? '<b class="bien">Bien dit.</b>' : `${ici ? '<b>Encore une fois.</b> ' : ''}Compris : « ${esc(d)} ». À redire : ${m.filter((_, i) => !ok.has(i)).map(w => `<mark>${esc(w)}</mark>`).join(' ')}`}</p>`; };
-const entendu = id => `<div class="h" data-h="${id}">${verdict(id)}</div>`;
-const poser = () => document.querySelectorAll('[data-h]').forEach(e => { const h = verdict(e.dataset.h); if (e.innerHTML !== h) e.innerHTML = h; const w = e.closest('.w'); w?.classList.toggle('ici', ecoute?.id === 'mots' && ecoute.cible === e.dataset.h); });
-const SUITE = ['w0', 'w1', 'w2', 'w3', 'v'];
-const direMots = id => { // le micro reste ouvert ; un mot reconnu fait passer au suivant
-  delete run.dit[id];
-  const c = { id: 'mots', cible: id, fin: () => { if (run) sauve(); poser(); }, maj: (t, final) => {
-    const bon = reussi(t, cibleDe(id)); if (!bon && !final) return;
-    run.dit[id] = t; if (!bon && id !== 'v') ecoute.fixe = ''; // nouvel essai
-    if (bon) { const n = SUITE.slice(SUITE.indexOf(id) + 1).find(x => !run.dit[x] || !reussi(run.dit[x], cibleDe(x))); if (n) direMots(n); else fermer(); }
-    sauve(); poser();
-  } };
-  if (ecoute?.id === 'mots') viser(c); else if (!micro(c)) return;
-  poser(); document.querySelector(`[data-h="${id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+/* Un tour de parole : la cible est dite, le micro s'ouvre, le texte entendu s'affiche en direct, puis on juge. */
+const CHIFFRES = { 0: 'cero', 1: 'uno', 2: 'dos', 3: 'tres', 4: 'cuatro', 5: 'cinco', 6: 'seis', 7: 'siete', 8: 'ocho', 9: 'nueve', 10: 'diez', 15: 'quince', 20: 'veinte', 30: 'treinta' };
+// le navigateur écrit « 5 » pour cinco, et b/v, ll/y, h muet, s/z se confondent à l'oreille : on compare les sons
+const son = t => nu(t.replace(/\d+/g, n => ' ' + (CHIFFRES[n] || n) + ' ')).replace(/v/g, 'b').replace(/ll/g, 'y').replace(/(^|[^c])h/g, '$1').replace(/z|c(?=[ei])/g, 's').replace(/qu(?=[ei])/g, 'k').replace(/c(?!h)/g, 'k').replace(/g(?=[ei])/g, 'j');
+const compris = (d, cible) => { const m = cible.split(' '), sm = son(cible).split(' '); return { m, ok: commun(son(d).split(' '), sm.length === m.length ? sm : m.map(son)) }; };
+const reussi = (d, cible) => { const { m, ok } = compris(d, cible), colle = x => son(x).replace(/ /g, ''); return colle(d) === colle(cible) || (m.length > 5 ? ok.size >= m.length * .75 : ok.size === m.length); };
+let tour = null, etat = { p: 'repos' }, minuteur = 0; // etat.p : repos, joue, ouvre, parle, ok, rate, rien, erreur
+const montre = e => { etat = e; const x = $('#tour'); if (x) x.innerHTML = tourHtml(); };
+const arreteTour = () => { const t = tour; tour = null; clearTimeout(minuteur); if (t?.rec) { t.rec.onend = t.rec.onresult = t.rec.onerror = null; try { t.rec.abort(); } catch {} } if (t?.dict) dict?.stop().catch(() => {}); clearTimeout(direT); synth?.cancel(); };
+const jouer = (t, lent) => new Promise(ok => { // se termine toujours, même si le navigateur oublie de signaler la fin
+  const vs = synth?.getVoices() || [], es = vs.some(v => /^es/i.test(v.lang)), fin = setTimeout(ok, 1800 + t.length * (lent ? 190 : 120));
+  if (synth && (es || !vs.length)) { dire(t, lent); const u = enonce, f = u?.onend; if (u) u.onend = () => { f?.(); clearTimeout(fin); ok(); }; }
+  else if (tts) parTts(t, lent ? .7 : vitesse).then(() => { clearTimeout(fin); ok(); }); else { dire(t, lent); clearTimeout(fin); ok(); }
+});
+const ecouterVoix = (cible, fini) => { // à appeler directement depuis un clic quand c'est la dictée qui écoute
+  arreteTour(); if (ecoute) fermer();
+  const t = tour = { texte: '' }, longue = cible.split(' ').length > 5; let clos = false;
+  const finir = (p, code) => { if (clos || tour !== t) return; clos = true; const x = t.texte.trim(); arreteTour(); if (p === 'erreur' && !x) return fini({ p, code }); fini(x ? { p: t.bon || reussi(x, cible) ? 'ok' : 'rate', texte: x } : { p: 'rien' }); };
+  const attends = ms => { clearTimeout(minuteur); minuteur = setTimeout(() => finir(), ms); };
+  const recu = (x, choix) => { if (clos || tour !== t || !x.trim()) return; t.texte = x; const bon = (choix || [x]).find(c => reussi(c, cible)); if (bon) { t.bon = true; t.texte = bon; } montre({ p: 'parle', texte: t.texte }); if (t.bon) attends(350); else attends(longue ? 3000 : 1800); };
+  montre({ p: 'ouvre' });
+  if (!srMort) {
+    const x = t.rec = new SR(); x.lang = 'es-ES'; x.interimResults = true; x.continuous = longue; x.maxAlternatives = 5;
+    x.onstart = () => { if (tour === t) { montre({ p: 'parle', texte: '' }); attends(9000); } };
+    x.onresult = ev => { const q = [...ev.results]; recu(q.map(y => y[0].transcript).join(' '), q.length === 1 ? [...q[0]].map(y => y.transcript) : null); };
+    x.onerror = ev => { if (ev.error === 'no-speech' || ev.error === 'aborted') return; if (/not-allowed|service/.test(ev.error) && dict) { srMort = true; return finir('erreur', 'reessayer'); } finir('erreur', ev.error); };
+    x.onend = () => finir();
+    try { x.start(); } catch (e) { finir('erreur', e.name); }
+  } else if (dict) {
+    t.dict = true; t.fixe = '';
+    ecoute = { id: 'tour', fixe: '', maj: x => recu(x), fin: () => finir() }; pris = enCours = 0; sourd = 0;
+    dict.start({ language: 'es' }).then(() => { if (tour === t) { montre({ p: 'parle', texte: '' }); attends(9000); } }, e => { ecoute = null; finir('erreur', e?.code || 'dictée'); });
+  } else finir('erreur', 'absent');
 };
+const ERREURS = { network: 'Votre réseau bloque la reconnaissance vocale du navigateur. Essayez avec un autre réseau, par exemple celui de votre téléphone.', 'not-allowed': 'Le micro est refusé. Cliquez sur l’icône à gauche de l’adresse, puis autorisez le micro.', not_granted: 'Le micro est refusé pour cette page.', 'audio-capture': 'Aucun micro trouvé. Vérifiez qu’il est branché et choisi dans Windows.', reessayer: 'Touchez « Répéter » encore une fois.', absent: 'Ce navigateur ne sait pas écouter. Ouvrez l’application dans Chrome, Edge ou Safari.', unavailable: 'La dictée en espagnol n’est pas proposée ici. Ouvrez l’application dans Chrome ou Edge.' };
+const SUITE = ['w0', 'w1', 'w2', 'w3', 'v'];
+const cibleTour = () => run.st === 3 ? 'o' + (run.oral.i || 0) : SUITE[run.pi || 0];
+const tourHtml = () => { const id = cibleTour(), c = cibleDe(id), e = etat, der = run.st === 0 && (run.pi || 0) === 4; let h = '';
+  if (e.p === 'repos') h = run.st === 0 ? 'Écoutez d’abord, puis répétez.' : 'Dites la phrase à voix haute.';
+  if (e.p === 'joue') h = '<b>Écoutez…</b>'; if (e.p === 'ouvre') h = 'Le micro s’ouvre…';
+  if (e.p === 'parle') h = `<b class="ecoute">À vous, parlez.</b>${e.texte ? `<br><span class="direct" lang="es">${esc(e.texte)}</span>` : ''}`;
+  if (e.p === 'ok') h = `<b class="bien">Bien dit.</b><br><span class="direct" lang="es">${esc(e.texte)}</span>`;
+  if (e.p === 'rate') { const { m, ok } = compris(e.texte, c); h = `J’ai entendu : <span class="direct" lang="es">${esc(e.texte)}</span><br>À redire : ${m.filter((_, i) => !ok.has(i)).map(w => `<mark lang="es">${esc(w)}</mark>`).join(' ')}`; }
+  if (e.p === 'rien') h = 'Je n’ai rien entendu. Parlez juste après « À vous, parlez ».';
+  if (e.p === 'erreur') h = `${ERREURS[e.code] || 'Le micro n’a pas répondu.'} <span class="soft">(${esc(e.code)})</span>`;
+  const occupe = ['joue', 'ouvre', 'parle'].includes(e.p);
+  return `<p class="etat" role="status">${h}</p><div class="row">${occupe ? '<button class="go" data-a="tourstop">Arrêter</button>' : `${run.st === 0 ? `<button class="${e.p === 'repos' ? 'go' : ''}" data-a="tourjoue">Écouter</button><button data-a="tourjoue" data-l="1">Lentement</button>` : ''}<button class="${e.p === 'repos' && run.st === 0 ? '' : e.p === 'ok' ? '' : 'go'}" data-a="tourdis">Répéter</button>${run.st === 0 && !der ? `<button class="${e.p === 'ok' ? 'go' : ''}" data-a="toursuiv">Mot suivant</button>` : ''}`}</div>`; };
+const tourFini = r => { if (!run) return; if (r.texte) { run.dit[cibleTour()] = r.texte; if (run.st === 3) run.oral.vu = 1; sauve(); } montre(r); if (run.st === 3 && r.texte) dessine(); else points(); };
+const points = () => run && document.querySelectorAll('[data-pt]').forEach(b => { const id = SUITE[b.dataset.pt], d = run.dit[id]; b.className = 'pt' + (+b.dataset.pt === (run.pi || 0) ? ' ici' : '') + (d && reussi(d, cibleDe(id)) ? ' fait' : ''); });
 const mots = n => S[n - 1].v.split('|').map(x => x.split('='));
 const etape = [
-  s => `<h1>${esc(s.t)}</h1><p class="lead">${esc(s.p.f)}</p><div>${s.p.w.map(([es, fr], i) => `<div class="w"><span lang="es">${esc(es)}<small lang="fr">${esc(fr)}</small></span><button data-a="dire" data-t="${esc(es)}">Écouter</button><button data-a="repeter" data-id="w${i}">Répéter</button>${entendu('w' + i)}</div>`).join('')}</div>
-  <h3>Trois fois à voix haute</h3><div class="big"><p lang="es">${esc(s.p.v)}</p><p>${esc(s.p.vf)}</p><div class="row"><button data-a="dire" data-t="${esc(s.p.v)}">Écouter</button><button data-a="dire" data-l="1" data-t="${esc(s.p.v)}">Plus lentement</button><button data-a="repeter" data-id="v">Répéter</button></div>${entendu('v')}</div>${pied('Règle et mots').replace('<span></span>', '<button data-a="enchainer" data-mic="mots" data-txt="Tout répéter">Tout répéter</button>')}`,
+  s => { const i = run.pi || 0, [es, fr] = i < 4 ? s.p.w[i] : [s.p.v, s.p.vf];
+    return `<h1>${esc(s.t)}</h1><p class="lead">${esc(s.p.f)}</p><div class="pts" aria-label="Mots à dire">${SUITE.map((_, k) => `<button data-a="tourva" data-pt="${k}" aria-label="${k < 4 ? 'Mot ' + (k + 1) : 'Phrase'}">${k < 4 ? k + 1 : 'Phrase'}</button>`).join('')}</div>
+    <div class="big"><p lang="es" class="${i < 4 ? 'mot' : ''}">${esc(es)}</p><p>${esc(fr)}</p></div><div id="tour">${tourHtml()}</div>${pied('Règle et mots')}`; },
   s => { const V = mots(run.n), q = run.quiz, ordre = melange(V.map((_, i) => i), run.n * 31).slice(0, 5); let quiz;
     if (q.i < 5) { const b = ordre[q.i], opt = melange([b, ...melange(V.map((_, i) => i).filter(i => i !== b), run.n + q.i * 17).slice(0, 3)], run.n * 5 + q.i); quiz = `<p class="q">${esc(V[b][1])}</p><div class="opts">${opt.map(i => `<button lang="es" data-a="opt" data-i="${i}" data-b="${b}" class="${q.c !== undefined ? i === b ? 'good' : i === q.c ? 'bad' : '' : ''}" ${q.c !== undefined ? 'disabled' : ''}>${esc(V[i][0])}</button>`).join('')}</div>${q.c !== undefined ? `<button class="go" style="justify-self:start" data-a="qsuiv">Suivant</button>` : ''}`; }
     else quiz = `<p class="q">${q.ok} sur 5.</p><button style="justify-self:start" data-a="qre">Refaire</button>`;
@@ -232,7 +264,7 @@ const etape = [
   s => { const L = run.exos; if (run.xi >= L.length) { const ok = L.filter((_, i) => bonne(run.ans[i])).length; return `<h1>${ok} sur ${L.length} à l’écrit</h1><p class="lead">${ok === L.length ? 'Sans faute.' : 'Les phrases à revoir sont dans votre carnet. Elles reviendront dans les prochaines séances.'}</p>${pied('Passer à l’oral')}`; }
     return `<p class="soft">Exercice ${run.xi + 1} sur ${L.length}</p>${exoHtml(L[run.xi], run.ans[run.xi] ||= {}, run.xi === L.length - 1)}${pied('')}`; },
   s => { const o = s.o, r = run.oral, dem = run.n % 2; let h = '';
-    if (!r.ok) { if (dem) { const [fr, es] = s.e[r.i || 0], c = es.split('|')[0]; h = `<h1>Dites-le en espagnol</h1><p class="lead">Sans écrire, à voix haute.</p><p class="q">${esc(fr)}</p>${r.vu ? `<p class="es lead" lang="es"><b>${esc(c)}</b></p>` : ''}${entendu('o' + (r.i || 0))}<div class="row"><button class="go" data-a="oral" data-id="o${r.i || 0}" data-mic="oral" data-txt="Parler">Parler</button>${r.vu ? `<button data-a="dire" data-t="${esc(c)}">Écouter</button>` : '<button data-a="orvu">Voir la réponse</button>'}<button data-a="orsuiv">${r.i ? 'Le jeu de rôle' : 'Suivant'}</button></div>`; }
+    if (!r.ok) { if (dem) { const [fr, es] = s.e[r.i || 0], c = es.split('|')[0]; h = `<h1>Dites-le en espagnol</h1><p class="lead">Sans écrire, à voix haute.</p><p class="q">${esc(fr)}</p>${r.vu ? `<p class="es lead" lang="es"><b>${esc(c)}</b></p>` : ''}<div id="tour">${tourHtml()}</div><div class="row">${r.vu ? `<button data-a="dire" data-t="${esc(c)}">Écouter</button>` : '<button data-a="orvu">Voir la réponse</button>'}<button data-a="orsuiv">${r.i ? 'Le jeu de rôle' : 'Suivant'}</button></div>`; }
       else { const autre = S[(run.n + 4) % N].o, opt = melange([o.f[1][1], o.f[0][1], autre.f[0][1]], run.n * 13); h = `<h1>Que vous dit-on ?</h1><p class="lead">Écoutez sans lire, puis choisissez le sens.</p><div class="row"><button class="go" data-a="dire" data-t="${esc(o.f[1][0])}">Écouter</button><button data-a="dire" data-l="1" data-t="${esc(o.f[1][0])}">Plus lentement</button></div><div class="opts">${opt.map(t => `<button data-a="sens" data-v="${esc(t)}" class="${r.c ? t === o.f[1][1] ? 'good' : t === r.c ? 'bad' : '' : ''}" ${r.c ? 'disabled' : ''}>${esc(t)}</button>`).join('')}</div>${r.c ? `<p class="lead" lang="es"><b>${esc(o.f[1][0])}</b></p><button class="go" style="justify-self:start" data-a="orfin">Le jeu de rôle</button>` : ''}`; }
       return h + pied(''); }
     if (!run.chat.length) { run.chat.push({ q: 1, es: o.a, fr: o.af }); }
@@ -284,7 +316,7 @@ const ecrans = {
     ${but ? `<div class="goal">Encore ${pl(but.n - f, 'séance')} avant la carte postale des ${but.n}<i>${Array.from({ length: but.n - avant }, (_, i) => `<span class="${i < f - avant ? 'on' : ''}"></span>`).join('')}</i></div>` : '<p class="goal">Les cinquante séances sont faites. ¡Enhorabuena!</p>'}</section>
     <section class="wall" aria-label="Les cinquante séances">${S.map((x, i) => { const k = i + 1, on = estFaite(k); return `<button class="t ${on ? 'on' : k === n ? 'cur' : ''} ${C.some(c => c.n === k) ? 'gift' : ''}" data-a="choisir" data-n="${k}" aria-label="Séance ${k} : ${esc(x.t)}${on ? ', faite' : ''}">${on ? `<svg viewBox="0 0 40 40">${MOTIFS[Math.floor(i / 10)]}</svg>` : ''}<span>${k}</span></button>`; }).join('')}</section></div>
     <section class="band"><h2>Le programme</h2><div class="prog">${G.map(([d, t], g) => `<div><h3>${esc(t)}</h3><ol>${S.slice(d - 1, (G[g + 1]?.[0] || N + 1) - 1).map((x, i) => `<li class="${estFaite(d + i) ? 'on' : ''}"><button data-a="choisir" data-n="${d + i}" data-haut="1"><b>${d + i}</b><span>${esc(x.t)}<small>${esc(x.b)}</small></span></button></li>`).join('')}</ol></div>`).join('')}</div></section>
-    <section class="band"><h2>Voix espagnole</h2><div class="row"><label for="vit">Vitesse</label><select id="vit" style="min-height:44px;border-radius:8px;border:2px solid var(--line);background:var(--bg);padding:6px 10px">${[[.7, 'Lente'], [.9, 'Posée'], [1, 'Naturelle']].map(([v, t]) => `<option value="${v}" ${v === vitesse ? 'selected' : ''}>${t}</option>`).join('')}</select><button data-a="dire" data-t="Hola, ¿qué tal? Vamos a hablar español.">Essayer la voix</button></div><p class="soft" style="margin-top:12px;max-width:62ch">Si le bouton Parler ne répond pas sur votre téléphone, ajoutez le clavier espagnol dans ses réglages : son micro écrit ce que vous dites dans toutes les zones de réponse.</p><p class="soft" style="margin-top:8px;max-width:62ch">${srMort ? 'Micro : dictée de l’application Claude. Si elle écrit en français, ouvrez cette page dans Edge ou Chrome.' : 'Micro : reconnaissance vocale du navigateur, réglée sur l’espagnol.'} Version 3.</p></section>`;
+    <section class="band"><h2>Voix espagnole</h2><div class="row"><label for="vit">Vitesse</label><select id="vit" style="min-height:44px;border-radius:8px;border:2px solid var(--line);background:var(--bg);padding:6px 10px">${[[.7, 'Lente'], [.9, 'Posée'], [1, 'Naturelle']].map(([v, t]) => `<option value="${v}" ${v === vitesse ? 'selected' : ''}>${t}</option>`).join('')}</select><button data-a="dire" data-t="Hola, ¿qué tal? Vamos a hablar español.">Essayer la voix</button></div><p class="soft" style="margin-top:12px;max-width:62ch">Si le bouton Parler ne répond pas sur votre téléphone, ajoutez le clavier espagnol dans ses réglages : son micro écrit ce que vous dites dans toutes les zones de réponse.</p><p class="soft" style="margin-top:8px;max-width:62ch">${srMort ? 'Micro : dictée de l’application Claude. Si elle écrit en français, ouvrez cette page dans Edge ou Chrome.' : 'Micro : reconnaissance vocale du navigateur, réglée sur l’espagnol.'} Version 4.</p></section>`;
   },
   carnet() {
     if (rev) { if (rev.i >= rev.L.length) { rev = null; toast('Révision terminée.'); } else return nav() + `<main class="s"><p class="soft">Phrase ${rev.i + 1} sur ${rev.L.length}</p>${exoHtml(rev.L[rev.i], rev.ans[rev.i] ||= {}, rev.i === rev.L.length - 1).replace('Terminer l’écrit', 'Terminer')}<button class="link" style="justify-self:start" data-a="revstop">Revenir au carnet</button></main>`; }
@@ -298,8 +330,8 @@ const ecrans = {
     return nav() + `<main class="s"><h1>Séance ${g.n} terminée. ¡Muy bien!</h1><p class="lead">${Math.max(1, Math.round(g.sec / 60))} min de travail, ${g.ok} sur ${g.sur} à l’écrit.</p>${g.carte ? `<h2>Carte postale des ${g.carte.n} séances</h2><div class="win">${carteHtml(g.carte)}</div>` : ''}${but ? `<p class="lead">Encore ${pl(but.n - f, 'séance')} avant ${g.carte ? 'la suivante' : `la carte postale des ${but.n}`}.</p>` : ''}<h2>Petit défi avant demain</h2><p class="lead">Répétez trois fois à voix haute : <b lang="es">${esc(g.defi)}</b></p><button style="justify-self:start" data-a="dire" data-t="${esc(g.defi)}">Écouter</button>${f < N ? `<h2>La prochaine : ${esc(S[s - 1].t)}</h2><p class="lead">${esc(S[s - 1].b)}</p>` : ''}<button class="go" style="justify-self:start" data-a="aller" data-v="mur">Voir le mur</button></main>`;
   }
 };
-const dessine = () => { app.innerHTML = (ecrans[vue] || ecrans.mur)(); horloge(); boutons(); poser(); };
-const aller = v => { if (ecoute) { ecoute.fin = null; ecoute.maj = () => {}; fermer(); } clearTimeout(direT); synth?.cancel(); vue = v; if (v !== 'carnet') rev = null; const h = '#' + v; if (location.hash !== h) try { history.replaceState(null, '', h); } catch {} dessine(); scrollTo(0, 0); };
+const dessine = () => { app.innerHTML = (ecrans[vue] || ecrans.mur)(); horloge(); boutons(); points(); };
+const aller = v => { arreteTour(); etat = { p: 'repos' }; if (ecoute) { ecoute.fin = null; ecoute.maj = () => {}; fermer(); } clearTimeout(direT); synth?.cancel(); vue = v; if (v !== 'carnet') rev = null; const h = '#' + v; if (location.hash !== h) try { history.replaceState(null, '', h); } catch {} dessine(); scrollTo(0, 0); };
 
 /* ---------- Actions ---------- */
 const exoCourant = () => rev ? [rev.L[rev.i], rev.ans[rev.i]] : [run.exos[run.xi], run.ans[run.xi]];
@@ -312,9 +344,12 @@ const A = {
   afaire: d => { noteSeance(+d.n, { ...faites['s' + d.n], fait: false }); dessine(); },
   dire: d => dire(d.t, d.l), quitter: () => { sauve(); choisie = null; aller('mur'); },
   suite: () => { run.st++; sauve(); aller('seance'); }, retour: () => { run.st--; sauve(); aller('seance'); }, fin: finir,
-  repeter: d => direMots(d.id),
-  enchainer: () => ecoute ? fermer() : direMots(SUITE.find(x => !run.dit[x] || !reussi(run.dit[x], cibleDe(x))) || 'w0'),
-  oral: d => micro({ id: 'oral', fin: () => { if (run?.dit[d.id]) { run.oral.vu = 1; if (vue === 'seance') refresh(); } }, maj: (t, final) => { const bon = reussi(t, cibleDe(d.id)); if (bon || final) { run.dit[d.id] = t; poser(); } if (bon) fermer(); } }),
+  tourva: d => { arreteTour(); run.pi = +d.pt; etat = { p: 'repos' }; refresh(); },
+  toursuiv: () => { A.tourva({ pt: Math.min(4, (run.pi || 0) + 1) }); A.tourjoue({}); },
+  tourstop: () => { arreteTour(); montre({ p: 'repos' }); },
+  tourjoue: async d => { arreteTour(); if (ecoute) fermer(); const t = tour = {}; montre({ p: 'joue' }); await jouer(cibleDe(cibleTour()), d.l); if (tour !== t) return;
+    if (!srMort) { await new Promise(k => setTimeout(k, 200)); if (tour === t) A.tourdis(); } else { tour = null; montre({ p: 'repos' }); } },
+  tourdis: () => ecouterVoix(cibleDe(cibleTour()), tourFini),
   micro: d => { const f = $('#' + d.f), base = f.value ? f.value.trim() + ' ' : ''; micro({ id: d.f, maj: t => { const x = $('#' + d.f); if (x) { x.value = base + t; x.dispatchEvent(new Event('input', { bubbles: true })); } } }); },
   acc: d => { const f = $('#' + d.f), i = f.selectionStart ?? f.value.length; f.setRangeText(d.c, i, f.selectionEnd ?? i, 'end'); f.focus(); f.dispatchEvent(new Event('input', { bubbles: true })); },
   opt: d => { run.quiz.c = +d.i; if (d.i === d.b) run.quiz.ok++; dire(mots(run.n)[+d.b][0], 0, 1); refresh(); },
@@ -324,7 +359,7 @@ const A = {
   corriger: () => { if (ecoute) { ecoute.maj = () => {}; fermer(); } const [it, a] = exoCourant(); corriger(it, a, refresh); },
   passer: () => { const [it, a] = exoCourant(); a.txt ||= ''; a.res = { v: 'vu', es: it.es[0] }; classer(it, false, a); refresh(); },
   exosuiv: () => { rev ? rev.i++ : run.xi++; refresh(); scrollTo(0, 0); $('#rep')?.focus({ preventScroll: true }); },
-  orvu: () => { run.oral.vu = 1; refresh(); }, orsuiv: () => { const o = run.oral; if (o.i) o.ok = 1; else { o.i = 1; delete o.vu; } refresh(); if (o.ok) dire(S[run.n - 1].o.a, 0, 1); },
+  orvu: () => { run.oral.vu = 1; refresh(); }, orsuiv: () => { arreteTour(); etat = { p: 'repos' }; const o = run.oral; if (o.i) o.ok = 1; else { o.i = 1; delete o.vu; } refresh(); if (o.ok) dire(S[run.n - 1].o.a, 0, 1); },
   sens: d => { run.oral.c = d.v; refresh(); }, orfin: () => { run.oral.ok = 1; refresh(); dire(S[run.n - 1].o.a, 0, 1); },
   tradmsg: d => { run.chat[+d.i].vu = 1; refresh(); }, envoyer,
   reviser: () => { const p = dues(), L = (p.length ? p : Object.entries(cartes).filter(([, c]) => !c.fini)).slice(0, 10); rev = { i: 0, ans: {}, L: L.map(([id, c]) => ({ k: 'trad', fr: c.fr, es: c.es, carte: id, aide: c.note })) }; dessine(); },
